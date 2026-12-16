@@ -204,3 +204,35 @@ test('admin corrects legacy announcement date and preserves it across reload',as
  await expect(page.locator('#announcementList')).toContainText('Oct 21, 2026');
  await expect(page.locator('#announcementList')).not.toContainText('Date unavailable');
 });
+
+test('capacity validation 409 lets admin retry without losing the verified session',async({page})=>{
+ const state=base();let postAttempts=0;
+ await page.addInitScript(()=>sessionStorage.setItem('safrook_admin_token','qa-token'));
+ await page.route('**/api/state',async route=>{
+  if(route.request().method()==='GET')return route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}});
+  postAttempts++;
+  if(postAttempts===1)return route.fulfill({status:409,json:{error:'Capacity cannot be below confirmed members and protected guests; change attendance or increase capacity first.'}});
+  return route.fulfill({json:{ok:true},headers:{'x-safrook-revision':'qa-revision-2'}});
+ });
+ await page.goto('/');
+ await expect(page.locator('#gameTitle')).toHaveText('Safrook QA Game');
+ const first=await page.evaluate(async()=>({saved:await saveLocal(),ready:serverReady,error:lastSaveError}));
+ expect(first.saved).toBe(false);expect(first.ready).toBe(true);expect(first.error).toContain('Capacity cannot be below');
+ expect(await page.evaluate(()=>document.getElementById('safrookSyncWarning')?.hidden??true)).toBe(true);
+ const second=await page.evaluate(async()=>({saved:await saveLocal(),ready:serverReady,revision:serverRevision}));
+ expect(second.saved).toBe(true);expect(second.ready).toBe(true);expect(second.revision).toBe('qa-revision-2');
+ expect(postAttempts).toBe(2);
+});
+test('stale concurrent revision 409 still stops further admin writes',async({page})=>{
+ const state=base();let writes=0;
+ await page.addInitScript(()=>sessionStorage.setItem('safrook_admin_token','qa-token'));
+ await page.route('**/api/state',async route=>{
+  if(route.request().method()==='GET')return route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}});
+  writes++;return route.fulfill({status:409,json:{error:'Game changed in another browser. Refresh before making changes; nothing was saved.'}});
+ });
+ await page.goto('/');
+ const first=await page.evaluate(async()=>({saved:await saveLocal(),ready:serverReady}));
+ expect(first.saved).toBe(false);expect(first.ready).toBe(false);
+ const second=await page.evaluate(async()=>({saved:await saveLocal(),error:lastSaveError}));
+ expect(second.saved).toBe(false);expect(writes).toBe(1);
+});
