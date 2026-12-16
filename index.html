@@ -935,7 +935,15 @@ async function saveLocal(){
      try{const x=await r.json();detail=x?.error||x?.message||JSON.stringify(x);}catch(e){try{detail=await r.text()}catch(_) {}}
      lastSaveError="HTTP "+r.status+(detail?" — "+detail:"");
      if(r.status===401||r.status===403){adminToken="";sessionStorage.removeItem("safrook_admin_token")}
-     if(r.status===409){serverReady=false;syncWarning("Safrook changed in another browser. Your change was NOT saved. Refresh to load the current game. Do not reset the game.")}
+     if(r.status===409){
+       // An invalid capacity is a validation rejection, not a concurrent edit.
+       // Keep the verified server revision so admin can correct the field and retry.
+       const capacityRejected=/^Capacity cannot be below confirmed members and protected guests/i.test(detail);
+       if(!capacityRejected){
+         serverReady=false;
+         syncWarning("Safrook changed in another browser. Your change was NOT saved. Refresh to load the current game. Do not reset the game.");
+       }
+     }
      return false;
    }
    serverRevision=r.headers.get("x-safrook-revision");
