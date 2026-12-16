@@ -1029,18 +1029,89 @@ async function toggleGuestProtection(i){
  const before=!!guestRecords[i].protectedSpot;guestRecords[i].protectedSpot=!before;
  renderGuestAdmin();if(!await saveLocal()){guestRecords[i].protectedSpot=before;renderGuestAdmin();alert("Could not save spot protection: "+lastSaveError)}
 }
+let rolloverInProgress=false;
+function easternToday(date=new Date()){
+ const values=Object.fromEntries(new Intl.DateTimeFormat("en-US",{
+  timeZone:"America/New_York",year:"numeric",month:"2-digit",day:"2-digit"
+ }).formatToParts(date).map(p=>[p.type,p.value]));
+ return values.year+"-"+values.month+"-"+values.day;
+}
+function nextWeeklyGameDate(currentDate,now=new Date()){
+ const parts=String(currentDate||"").split("-").map(Number);
+ if(parts.length!==3||parts.some(n=>!Number.isInteger(n)))return null;
+ let next=new Date(Date.UTC(parts[0],parts[1]-1,parts[2]+7));
+ if(!Number.isFinite(next.getTime())||new Date(Date.UTC(parts[0],parts[1]-1,parts[2])).toISOString().slice(0,10)!==currentDate)return null;
+ const today=easternToday(now);
+ // If an old game was never archived, skip elapsed weeks instead of
+ // creating another already-expired registration.
+ for(let i=0;i<1000&&next.toISOString().slice(0,10)<today;i++)next.setUTCDate(next.getUTCDate()+7);
+ return next.toISOString().slice(0,10);
+}
 async function createNextGame(auto=false){
- if(!adminToken)return;
- if(auto&&(!Number.isFinite(gameEnd())||Date.now()<gameEnd()||gameArchive.some(g=>g.gameKey===game.date+"|"+game.start)))return;
- if(!auto&&!confirm("Archive this game and create next week's game? Members, PINs and historical payments will be kept."))return;
- const backup=structuredClone(snapshot());
+ const msg=document.getElementById("gameAdminMsg");
+ const notify=message=>{if(msg)msg.textContent=message};
+ if(!adminToken){if(!auto)notify("Unlock Admin before archiving the game.");return}
+ if(rolloverInProgress){if(!auto)notify("A game rollover is already saving. Please check the result before trying again.");return}
+ if(!serverReady||!serverRevision){if(!auto)notify("Safrook has not verified the server game. Refresh first; nothing has been archived.");return}
+ if(auto&&(!Number.isFinite(gameEnd())||Date.now()<gameEnd()))return;
  const oldKey=game.date+"|"+game.start;
- gameArchive.push({...structuredClone(game),gameKey:oldKey,status:"completed",memberAvailability:structuredClone(memberAvailability),guestRecords:structuredClone(guestRecords),teams:structuredClone(generatedTeams),archivedAt:Date.now()});
- const [y,m,d]=game.date.split("-").map(Number);const next=new Date(Date.UTC(y,m-1,d+7));game.date=next.toISOString().slice(0,10);
- memberAvailability={};memberWaitSince={};guestRecords=[];generatedTeams=[];publishedTeams=[];teamsPublished=false;game.registrationOpen=true;
- state.totalMembers=safrookMembers.filter(m=>m.active!==false).length;state.unavailableMembers=0;syncGuests();loadGameForm();render();renderGuestAdmin();renderGames("upcoming");
- const ok=await saveLocal();if(!ok){applyState(backup);loadGameForm();syncGuests();render();renderGuestAdmin();alert("Game rollover failed: "+lastSaveError)}
- else if(!auto)alert("Game archived. Next weekly game created.");
+ if(gameArchive.some(g=>g.gameKey===oldKey)){
+  if(!auto)notify("This game is already in the archive. Nothing was changed. Refresh the page to view the current game.");
+  return;
+ }
+ const nextDate=nextWeeklyGameDate(game.date);
+ if(!nextDate){if(!auto)notify("The current game date is invalid; nothing was archived.");return}
+ const capacity=Math.max(1,Number(game.capacity)||20);
+ const active=safrookMembers.filter(m=>m.active!==false);
+ const overflow=Math.max(0,active.length-capacity);
+ if(auto&&overflow){
+  notify("Automatic rollover paused: "+active.length+" active members exceed the "+capacity+" available places. Review and use Create Next Game to confirm the waitlist.");
+  return;
+ }
+ const waitNames=active.slice(capacity).map(m=>m.name);
+ if(!auto){
+  const detail=overflow
+   ?" Next game has "+active.length+" active members but capacity "+capacity+". These "+overflow+" member(s) will begin on the waiting list (in roster order): "+waitNames.join(", ")+". Increase capacity first if all members should have places."
+   :"";
+  if(!confirm("Archive "+game.date+" and create the next game for "+nextDate+"? Member PINs and historical guest payments will be preserved."+detail))return;
+ }
+ rolloverInProgress=true;
+ const button=document.querySelector('button[onclick="createNextGame()"]');
+ if(button)button.disabled=true;
+ const backup=structuredClone(snapshot());
+ try{
+  notify("Archiving game and saving next week's registration...");
+  gameArchive.push({...structuredClone(game),gameKey:oldKey,status:"completed",
+   memberAvailability:structuredClone(memberAvailability),guestRecords:structuredClone(guestRecords),
+   teams:structuredClone(generatedTeams),publishedTeams:structuredClone(publishedTeams),
+   teamsPublished,archivedAt:Date.now()});
+  game.date=nextDate;
+  memberAvailability={};memberWaitSince={};guestRecords=[];
+  generatedTeams=[];publishedTeams=[];teamsPublished=false;teamConditions=[];
+  game.registrationOpen=true;
+  // Retain the actual field capacity, never silently increase it.
+  // Any excess active members start in a visible FIFO member waitlist.
+  const now=Date.now();
+  for(let i=capacity;i<active.length;i++){
+   const member=active[i];memberAvailability[member.name]="waiting";
+   memberWaitSince[member.name]=now+i-capacity;
+  }
+  state.capacity=capacity;
+  state.totalMembers=active.length;state.unavailableMembers=0;
+  syncGuests();loadGameForm();render();renderGuestAdmin();renderGames("upcoming");
+  const saved=await saveLocal();
+  if(!saved){
+   applyState(backup);loadGameForm();syncGuests();render();renderGuestAdmin();renderGames("upcoming");
+   notify("⚠ Game rollover was NOT saved. Current game and archive remain unchanged on the server. "+lastSaveError);
+  }else{
+   notify("✓ Game archived. Next game: "+nextDate+" ("+capacity+" places; "+overflow+" member(s) initially waiting).");
+  }
+ }catch(error){
+  applyState(backup);loadGameForm();syncGuests();render();renderGuestAdmin();renderGames("upcoming");
+  notify("⚠ Rollover failed; nothing was confirmed saved. "+(error?.message||String(error)));
+ }finally{
+  rolloverInProgress=false;if(button)button.disabled=false;
+ }
 }
 function gameEnd(){if(!game.date||!game.end)return Infinity;return new Date(game.date+"T"+game.end+":00").getTime()}
 

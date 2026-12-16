@@ -236,3 +236,69 @@ test('stale concurrent revision 409 still stops further admin writes',async({pag
  const second=await page.evaluate(async()=>({saved:await saveLocal(),error:lastSaveError}));
  expect(second.saved).toBe(false);expect(writes).toBe(1);
 });
+
+test('manual rollover archives the completed game and waitlists overflow without increasing capacity',async({page})=>{
+ let state=base();state.game={...state.game,date:'2027-09-23',capacity:2};state.safrookMembers=[
+ {name:'Rollover One',pin:'1001',active:true,age:35,rating:3,position:'Defender'},
+ {name:'Rollover Two',pin:'1002',active:true,age:35,rating:3,position:'Midfielder'},
+ {name:'Rollover Three',pin:'1003',active:true,age:35,rating:3,position:'Forward'},
+ {name:'Rollover Four',pin:'1004',active:true,age:35,rating:3,position:'Goalkeeper'}];
+ state.memberAvailability={'Rollover Two':false};
+ state.guestRecords=[{name:'QA Guest',position:'Forward',status:'confirmed',paid:true,registeredAt:10000}];
+ const originalDate=state.game.date;
+ let writes=0;
+ await page.addInitScript(()=>sessionStorage.setItem('safrook_admin_token','qa-token'));
+ await page.route('**/api/state',async route=>{
+  if(route.request().method()==='GET')return route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}});
+  writes++;state=route.request().postDataJSON();return route.fulfill({json:{ok:true},headers:{'x-safrook-revision':'qa-revision-2'}});
+ });
+ await page.goto('/');
+ await page.evaluate(()=>{show('adminScreen');adminTab('gameAdmin');});
+ page.once('dialog',dialog=>{expect(dialog.message()).toContain('2 member(s) will begin on the waiting list');dialog.accept()});
+ await page.getByRole('button',{name:/Create Next Game & Archive Current/}).click();
+ await expect(page.locator('#gameAdminMsg')).toContainText('Game archived');
+ expect(writes).toBe(1);
+ expect(state.game.date).toBe('2027-09-30');
+ expect(state.game.capacity).toBe(2);
+ expect(state.gameArchive).toHaveLength(1);
+ expect(state.gameArchive[0].gameKey).toContain(originalDate);
+ expect(state.gameArchive[0].memberAvailability['Rollover Two']).toBe(false);
+ expect(state.gameArchive[0].guestRecords[0].paid).toBe(true);
+ expect(state.guestRecords).toHaveLength(0);
+ expect(Object.values(state.memberAvailability).filter(v=>v==='waiting')).toHaveLength(2);
+ expect(state.memberAvailability['Rollover Three']).toBe('waiting');
+ expect(state.memberAvailability['Rollover Four']).toBe('waiting');
+ expect(Object.keys(state.memberWaitSince)).toHaveLength(2);
+ await page.reload();
+ await expect(page.locator('#gameTitle')).toHaveText('Safrook QA Game');
+ expect((await page.locator('#date').textContent())).toContain('Sep 30');
+});
+test('rollover cancellation and failed server save preserve current game and archive',async({page})=>{
+ let state=base();state.game={...state.game,date:'2027-09-23',capacity:2};
+ state.safrookMembers=[...state.safrookMembers,{name:'Extra One',pin:'1002',active:true},{name:'Extra Two',pin:'1003',active:true}];
+ let writes=0;
+ await page.addInitScript(()=>sessionStorage.setItem('safrook_admin_token','qa-token'));
+ await page.route('**/api/state',async route=>{
+  if(route.request().method()==='GET')return route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}});
+  writes++;return route.fulfill({status:409,json:{error:'Game changed in another browser. Refresh before making changes; nothing was saved.'}});
+ });
+ await page.goto('/');
+ await page.evaluate(()=>{show('adminScreen');adminTab('gameAdmin')});
+ page.once('dialog',dialog=>dialog.dismiss());
+ await page.getByRole('button',{name:/Create Next Game & Archive Current/}).click();
+ expect(writes).toBe(0);expect(state.gameArchive).toHaveLength(0);
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:/Create Next Game & Archive Current/}).click();
+ await expect(page.locator('#gameAdminMsg')).toContainText('NOT saved');
+ expect(writes).toBe(1);
+ expect(await page.evaluate(()=>game.date)).toBe('2027-09-23');
+ expect(await page.evaluate(()=>gameArchive.length)).toBe(0);
+ expect(state.gameArchive).toHaveLength(0);
+});
+test('next weekly game date skips elapsed weeks and validates invalid dates',async({page})=>{
+ let state=base();
+ await page.route('**/api/state',route=>route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}}));
+ await page.goto('/');
+ expect(await page.evaluate(()=>nextWeeklyGameDate('2026-09-19',new Date('2026-12-15T15:00:00Z')))).toBe('2026-12-19');
+ expect(await page.evaluate(()=>nextWeeklyGameDate('2026-13-19',new Date('2026-12-15T15:00:00Z')))).toBeNull();
+});
