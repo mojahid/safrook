@@ -1036,15 +1036,22 @@ function easternToday(date=new Date()){
  }).formatToParts(date).map(p=>[p.type,p.value]));
  return values.year+"-"+values.month+"-"+values.day;
 }
-function nextWeeklyGameDate(currentDate,now=new Date()){
+function nextWeeklyGameDate(currentDate,now=new Date(),startTime=null){
  const parts=String(currentDate||"").split("-").map(Number);
  if(parts.length!==3||parts.some(n=>!Number.isInteger(n)))return null;
  let next=new Date(Date.UTC(parts[0],parts[1]-1,parts[2]+7));
  if(!Number.isFinite(next.getTime())||new Date(Date.UTC(parts[0],parts[1]-1,parts[2])).toISOString().slice(0,10)!==currentDate)return null;
- const today=easternToday(now);
- // If an old game was never archived, skip elapsed weeks instead of
- // creating another already-expired registration.
- for(let i=0;i<1000&&next.toISOString().slice(0,10)<today;i++)next.setUTCDate(next.getUTCDate()+7);
+ const etParts=Object.fromEntries(new Intl.DateTimeFormat("en-US",{
+  timeZone:"America/New_York",hourCycle:"h23",hour:"2-digit",minute:"2-digit",
+  year:"numeric",month:"2-digit",day:"2-digit"
+ }).formatToParts(now).map(p=>[p.type,p.value]));
+ const today=etParts.year+"-"+etParts.month+"-"+etParts.day;
+ const currentTime=etParts.hour+":"+etParts.minute;
+ // If today's kickoff has already passed, choose the following week.
+ // This also handles an old, already-archived game left as the current game.
+ const todayKickoffPassed=typeof startTime==="string"&&/^\d{2}:\d{2}$/.test(startTime)&&currentTime>=startTime;
+ for(let i=0;i<1000&&(next.toISOString().slice(0,10)<today||
+   (next.toISOString().slice(0,10)===today&&todayKickoffPassed));i++)next.setUTCDate(next.getUTCDate()+7);
  return next.toISOString().slice(0,10);
 }
 async function createNextGame(auto=false){
@@ -1055,11 +1062,15 @@ async function createNextGame(auto=false){
  if(!serverReady||!serverRevision){if(!auto)notify("Safrook has not verified the server game. Refresh first; nothing has been archived.");return}
  if(auto&&(!Number.isFinite(gameEnd())||Date.now()<gameEnd()))return;
  const oldKey=game.date+"|"+game.start;
- if(gameArchive.some(g=>g.gameKey===oldKey)){
-  if(!auto)notify("This game is already in the archive. Nothing was changed. Refresh the page to view the current game.");
+ const archivedIndex=gameArchive.findIndex(g=>g.gameKey===oldKey);
+ const alreadyArchived=archivedIndex>=0;
+ // Automatic rollover must never silently reset an already-archived game's live registrations.
+ // Manual recovery preserves a backup of the currently visible state.
+ if(alreadyArchived&&auto){
+  notify("Current game is already archived. Use Create Next Game to review and confirm moving to a new game.");
   return;
  }
- const nextDate=nextWeeklyGameDate(game.date);
+ const nextDate=nextWeeklyGameDate(game.date,new Date(),game.start);
  if(!nextDate){if(!auto)notify("The current game date is invalid; nothing was archived.");return}
  const capacity=Math.max(1,Number(game.capacity)||20);
  const active=safrookMembers.filter(m=>m.active!==false);
@@ -1073,7 +1084,10 @@ async function createNextGame(auto=false){
   const detail=overflow
    ?" Next game has "+active.length+" active members but capacity "+capacity+". These "+overflow+" member(s) will begin on the waiting list (in roster order): "+waitNames.join(", ")+". Increase capacity first if all members should have places."
    :"";
-  if(!confirm("Archive "+game.date+" and create the next game for "+nextDate+"? Member PINs and historical guest payments will be preserved."+detail))return;
+  const action=alreadyArchived
+   ?"This game was already archived. Create the next game for "+nextDate+" without duplicating its archive? A recovery copy of the currently displayed attendance, guest payments and teams will be retained in the existing archive."
+   :"Archive "+game.date+" and create the next game for "+nextDate+"? Member PINs and historical guest payments will be preserved.";
+  if(!confirm(action+detail))return;
  }
  rolloverInProgress=true;
  const button=document.querySelector('button[onclick="createNextGame()"]');
@@ -1081,10 +1095,24 @@ async function createNextGame(auto=false){
  const backup=structuredClone(snapshot());
  try{
   notify("Archiving game and saving next week's registration...");
-  gameArchive.push({...structuredClone(game),gameKey:oldKey,status:"completed",
-   memberAvailability:structuredClone(memberAvailability),guestRecords:structuredClone(guestRecords),
-   teams:structuredClone(generatedTeams),publishedTeams:structuredClone(publishedTeams),
-   teamsPublished,archivedAt:Date.now()});
+  if(alreadyArchived){
+   // Keep the original archive intact, including payments and previous snapshots.
+   // A manual rollover from a stale current game must not discard newer registrations.
+   const archive=gameArchive[archivedIndex];
+   (archive.rolloverRecovery ||= []).push({
+    game:structuredClone(game),capturedAt:Date.now(),
+    memberAvailability:structuredClone(memberAvailability),
+    memberWaitSince:structuredClone(memberWaitSince),
+    guestRecords:structuredClone(guestRecords),
+    teams:structuredClone(generatedTeams),
+    publishedTeams:structuredClone(publishedTeams),teamsPublished
+   });
+  }else{
+   gameArchive.push({...structuredClone(game),gameKey:oldKey,status:"completed",
+    memberAvailability:structuredClone(memberAvailability),guestRecords:structuredClone(guestRecords),
+    teams:structuredClone(generatedTeams),publishedTeams:structuredClone(publishedTeams),
+    teamsPublished,archivedAt:Date.now()});
+  }
   game.date=nextDate;
   memberAvailability={};memberWaitSince={};guestRecords=[];
   generatedTeams=[];publishedTeams=[];teamsPublished=false;teamConditions=[];
@@ -1104,7 +1132,9 @@ async function createNextGame(auto=false){
    applyState(backup);loadGameForm();syncGuests();render();renderGuestAdmin();renderGames("upcoming");
    notify("⚠ Game rollover was NOT saved. Current game and archive remain unchanged on the server. "+lastSaveError);
   }else{
-   notify("✓ Game archived. Next game: "+nextDate+" ("+capacity+" places; "+overflow+" member(s) initially waiting).");
+   notify(alreadyArchived
+    ?"✓ Next game created for "+nextDate+". Existing archive retained; current game's attendance, guest payments and teams also saved as a recovery snapshot. "+overflow+" member(s) initially waiting."
+    :"✓ Game archived. Next game: "+nextDate+" ("+capacity+" places; "+overflow+" member(s) initially waiting).");
   }
  }catch(error){
   applyState(backup);loadGameForm();syncGuests();render();renderGuestAdmin();renderGames("upcoming");
