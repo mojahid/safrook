@@ -15,3 +15,26 @@ test('capacity increase promotes every eligible guest',()=>{const s=state(15,1);
 test('cancellation promotes first waiting guest',()=>{const s=state(16,4);s.guestRecords.push(...[0,1].map(i=>({name:'Waiting '+i,status:'waiting',registeredAt:now+i})));changeMember(s,'Member 0',false,now);assert.equal(s.guestRecords[4].status,'confirmed');assert.equal(s.guestRecords[5].status,'waiting')});
 test('after deadline queue is chronological across member and guest',()=>{const s=state(16,4);s.memberAvailability['Member 0']='waiting';s.memberWaitSince={'Member 0':now+2000};s.guestRecords.push({name:'Earlier Guest',status:'waiting',registeredAt:now+1000});s.game.capacity=20;reconcile(s,now+3*3600000);assert.equal(s.guestRecords.at(-1).status,'confirmed');assert.equal(s.memberAvailability['Member 0'],'waiting')});
 test('kickoff closes self registration',()=>{const s=state();assert.equal(registrationClosed(s.game,kickoff(s.game)),true);assert.equal(registrationClosed(s.game,now),false)});
+
+test('four-hour member priority displaces a confirmed guest just before deadline',()=>{
+ const x=state(16,4);x.game.priorityHours=4;x.memberAvailability['Member 0']=false;
+ // Earlier confirmed guests arrived well before the returning member; the newest guest holds the temporary place.
+ x.guestRecords.forEach(g=>{g.registeredAt-=300000;g.confirmedAt-=300000});
+ x.guestRecords.push({name:'Late Confirmed Guest',status:'confirmed',paid:true,registeredAt:now-90000,confirmedAt:now-70000});
+ const before=now-60000;
+ assert.equal(deadlinePassed(x.game,before),false);
+ changeMember(x,'Member 0',true,before);
+ assert.equal(x.memberAvailability['Member 0'],true);
+ assert.equal(x.guestRecords.at(-1).status,'waiting');
+ assert.equal(x.guestRecords.at(-1).paid,true);
+ assert.equal(x.guestRecords.at(-1).queueSince,now-90000);
+ assert.equal(x.guestRecords.filter(g=>g.status==='confirmed').length,4);
+});
+test('four-hour priority deadline protects a confirmed guest at deadline',()=>{
+ const x=state(16,4);x.game.priorityHours=4;x.memberAvailability['Member 0']=false;
+ x.guestRecords.push({name:'Late Confirmed Guest',status:'confirmed',registeredAt:now-90000,confirmedAt:now-30000});
+ assert.equal(deadlinePassed(x.game,now),true);
+ changeMember(x,'Member 0',true,now);
+ assert.equal(x.memberAvailability['Member 0'],'waiting');
+ assert.equal(x.guestRecords.at(-1).status,'confirmed');
+});
