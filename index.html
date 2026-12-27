@@ -283,6 +283,7 @@ input,select{width:100%;padding:14px;margin:8px 0 14px;border-radius:12px;border
 <h2>⚽ Team Selection</h2>
 <p class="muted">Confirmed players only. Add optional conditions, then balance by rating, position and age.</p>
 <div class="status" style="margin:14px 0"><b id="confirmedPlayerCount">0 confirmed players</b></div>
+<div id="teamAttendanceReview" class="status" role="status" aria-live="polite" style="display:none;margin:10px 0;border:1px solid #d9a839"></div>
 <div style="margin:18px 0"><label for="teamCount">Number of teams</label><input id="teamCount" type="number" min="2" max="26" value="2" style="max-width:180px" onchange="refreshTeamAdmin()"><div id="teamCountHint" class="muted"></div></div>
 <h3>Conditions</h3>
 <div class="reggrid">
@@ -728,7 +729,31 @@ function drawGeneratedTeams(){
  if(!generatedTeams.length){e.textContent="Generate teams or choose Start From Scratch.";renderPublicTeams();return}
  renderManualEditor();renderPublicTeams();
 }
+function publishedAttendanceDifference(){
+ if(!teamsPublished)return {added:[],removed:[]};
+ const current=activeConfirmedPlayers();
+ const publicPlayers=publishedTeams.flat();
+ const key=p=>(p.type||"Safrook Member")+"|"+p.name;
+ const currentKeys=new Set(current.map(key));
+ const publishedKeys=new Set(publicPlayers.map(key));
+ return {
+  added:current.filter(p=>!publishedKeys.has(key(p))).map(p=>p.name),
+  removed:publicPlayers.filter(p=>!currentKeys.has(key(p))).map(p=>p.name)
+ };
+}
+function updateTeamAttendanceReview(){
+ const notice=document.getElementById("teamAttendanceReview");if(!notice)return;
+ const difference=publishedAttendanceDifference();
+ const changed=difference.added.length||difference.removed.length;
+ notice.style.display=changed?"":"none";
+ if(!changed){notice.textContent="";return}
+ const summary=[];
+ if(difference.added.length)summary.push("Newly confirmed: "+difference.added.join(", "));
+ if(difference.removed.length)summary.push("No longer confirmed: "+difference.removed.join(", "));
+ notice.textContent="⚠ Published teams need review. "+summary.join(". ")+". The published teams are unchanged; review the draft and select Publish Teams to update them.";
+}
 function updateTeamPublicationControls(){
+ updateTeamAttendanceReview();
  const status=document.getElementById("teamVisibilityStatus");
  const unpublish=document.getElementById("unpublishTeamsBtn");
  const republish=document.getElementById("republishTeamsBtn");
