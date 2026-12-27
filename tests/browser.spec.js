@@ -304,6 +304,8 @@ test('next weekly game date skips elapsed weeks and validates invalid dates',asy
 });
 
 test('archived current game can advance safely without duplicating archived records',async({page})=>{
+ // Freeze the browser date so this historical rollover regression is not calendar-dependent.
+ await page.clock.install({time:new Date('2026-12-16T04:30:00Z')});
  let state=base();
  state.game={...state.game,date:'2026-12-08',start:'22:00',end:'23:00',capacity:2};
  state.safrookMembers=[
