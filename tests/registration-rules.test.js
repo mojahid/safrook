@@ -18,7 +18,9 @@ test('kickoff closes self registration',()=>{const s=state();assert.equal(regist
 
 test('four-hour member priority displaces a confirmed guest just before deadline',()=>{
  const x=state(16,4);x.game.priorityHours=4;x.memberAvailability['Member 0']=false;
- x.guestRecords.push({name:'Late Confirmed Guest',status:'confirmed',paid:true,registeredAt:now-90000,confirmedAt:now-30000});
+ // Earlier confirmed guests arrived well before the returning member; the newest guest holds the temporary place.
+ x.guestRecords.forEach(g=>{g.registeredAt-=300000;g.confirmedAt-=300000});
+ x.guestRecords.push({name:'Late Confirmed Guest',status:'confirmed',paid:true,registeredAt:now-90000,confirmedAt:now-70000});
  const before=now-60000;
  assert.equal(deadlinePassed(x.game,before),false);
  changeMember(x,'Member 0',true,before);
