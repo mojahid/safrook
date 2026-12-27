@@ -386,3 +386,54 @@ test('weekly rollover skips today if game kickoff has already passed in Eastern 
  expect(cases.before).toBe('2026-12-15');
  expect(cases.after).toBe('2026-12-22');
 });
+
+test('admin sees review warning when member returns and displaces published guest, public teams stay unchanged',async({page})=>{
+ let state=base();
+ state.game={...state.game,capacity:2,priorityHours:4};
+ state.safrookMembers=[
+  {name:'Review Member A',pin:'1001',active:true,age:30,rating:3,position:'Defender'},
+  {name:'Review Member B',pin:'1002',active:true,age:30,rating:3,position:'Midfielder'}
+ ];
+ state.memberAvailability={'Review Member B':false};
+ state.guestRecords=[{name:'Review Guest',position:'Forward',status:'confirmed',registeredAt:1000,confirmedAt:2000,paid:true}];
+ const published=[
+  [{name:'Review Member A',position:'Defender',age:30,rating:3,type:'Safrook Member'}],
+  [{name:'Review Guest',position:'Forward',age:30,rating:2,type:'Guest'}]
+ ];
+ state.teams={groups:structuredClone(published),publishedGroups:structuredClone(published),published:true,count:2,conditions:[]};
+ await page.addInitScript(()=>sessionStorage.setItem('safrook_admin_token','qa-token'));
+ await page.route('**/api/state',route=>route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}}));
+ await page.goto('/');
+ await page.evaluate(()=>{show('adminScreen');adminTab('teamsAdmin');});
+ await expect(page.locator('#teamAttendanceReview')).toBeHidden();
+ expect(await page.evaluate(()=>publishedAttendanceDifference())).toEqual({added:[],removed:[]});
+ state.memberAvailability['Review Member B']=true;
+ state.guestRecords[0].status='waiting';
+ await page.reload();
+ await page.evaluate(()=>{show('adminScreen');adminTab('teamsAdmin');});
+ const warning=page.locator('#teamAttendanceReview');
+ await expect(warning).toBeVisible();
+ await expect(warning).toContainText('Newly confirmed: Review Member B');
+ await expect(warning).toContainText('No longer confirmed: Review Guest');
+ await expect(warning).toContainText('published teams are unchanged');
+ expect(await page.evaluate(()=>teamsPublished)).toBe(true);
+ expect(await page.evaluate(()=>publishedTeams.flat().map(p=>p.name))).toEqual(['Review Member A','Review Guest']);
+ await page.evaluate(()=>{show('teamsScreen')});
+ await expect(page.locator('#publicTeams')).toContainText('Review Guest');
+ await expect(page.locator('#publicTeams')).not.toContainText('Review Member B');
+ await page.evaluate(()=>{show('adminScreen');adminTab('teamsAdmin');});
+ await page.getByRole('button',{name:/Publish Teams/}).click();
+ await expect(page.locator('#publishMsg')).toContainText('Every confirmed player must appear exactly once');
+ expect(await page.evaluate(()=>teamsPublished)).toBe(true);
+});
+test('unpublished team selection does not show stale-roster warning',async({page})=>{
+ const state=base();
+ state.safrookMembers=[{name:'Only Member',pin:'1001',active:true,position:'Defender'}];
+ state.teams={groups:[[{name:'Stale Player',type:'Guest'}],[]],publishedGroups:[[{name:'Stale Player',type:'Guest'}],[]],published:false,count:2,conditions:[]};
+ await page.addInitScript(()=>sessionStorage.setItem('safrook_admin_token','qa-token'));
+ await page.route('**/api/state',route=>route.fulfill({json:state,headers:{'x-safrook-revision':'qa-revision-1'}}));
+ await page.goto('/');
+ await page.evaluate(()=>{show('adminScreen');adminTab('teamsAdmin')});
+ await expect(page.locator('#teamAttendanceReview')).toBeHidden();
+ expect(await page.evaluate(()=>publishedAttendanceDifference())).toEqual({added:[],removed:[]});
+});
